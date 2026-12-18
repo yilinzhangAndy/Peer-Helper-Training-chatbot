@@ -1,4 +1,5 @@
 import streamlit as st
+from practice_terms import practice_context, practice_reply
 import os
 import sys
 from typing import Dict, Any, List, Optional
@@ -888,6 +889,7 @@ Now the advisor says: {advisor_message}"""
             full_advisor_message = advisor_message
         
         # 4. 使用UF LiteLLM API生成回复（传递intent、persona_info、preferred_model用于Few-Shot和模型选择）
+        knowledge_context = practice_context(knowledge_context)
         if st.session_state.get("practice_challenge", False):
             persona_info = dict(persona_info or {})
             persona_info["description"] = persona_info.get("description", "") + (
@@ -906,7 +908,7 @@ Now the advisor says: {advisor_message}"""
             preferred_model=preferred_model  # ✅ 传递preferred_model
         )
         
-        return reply or ""
+        return practice_reply(reply, advisor_message) or ""
     except Exception as exc:
         print("Student reply unavailable:", type(exc).__name__)
         return ""
@@ -974,9 +976,9 @@ def generate_student_opening_with_uf(
         # 实时搜索 UF MAE 网站获取最新信息（用于生成更真实的开场问题）
         # 根据 persona 调整搜索关键词：DELTA 不感兴趣研究，应该搜索 internships/clubs 相关信息
         if persona.lower() == "delta":
-            search_query = "MAE internships clubs career opportunities spring"
+            search_query = "MAE internships clubs career opportunities"
         else:
-            search_query = "MAE courses research opportunities spring"
+            search_query = "MAE research opportunities student organizations"
         web_context = get_realtime_uf_mae_info(search_query, max_results=2)
         if web_context:
             knowledge_context = f"{knowledge_context}\n{web_context}" if knowledge_context else web_context
@@ -1031,6 +1033,7 @@ CRITICAL FOR ECHO PERSONA:
 - Should show: High confidence, enthusiasm, proactive attitude, clear goals
 """
         
+        knowledge_context = practice_context(knowledge_context)
         user_msg = {
             "role": "user",
             "content": f"""
@@ -1041,6 +1044,7 @@ Help-seeking behavior: {help_seeking}
 MAE knowledge (optional):
 {knowledge_context}
 
+Use relative time such as "next semester". Do not name a calendar year or assume a course is offered.
 Task: Write a natural, authentic opening message the student would say to a peer advisor.
 It should reflect the persona's confidence level and help-seeking style EXACTLY, mention a concrete topic
 that matches the persona's interests, avoid clichés, and be 1–2 sentences.
@@ -1059,7 +1063,7 @@ IMPORTANT: The opening message MUST match the persona's characteristics precisel
             persona_info=persona_data,
             preferred_model=preferred_model,
         )
-        return opening
+        return practice_reply(opening)
 
     except Exception as e:
         # 出错就让上层走本地 fallback opening

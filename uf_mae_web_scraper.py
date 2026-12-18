@@ -3,6 +3,7 @@ UF MAE Website Real-time Scraper
 实时搜索 UF MAE 网站获取最新信息（特别是课程信息）
 """
 import requests
+from practice_terms import schedule_year
 from bs4 import BeautifulSoup
 from typing import List, Dict, Optional, Set
 import re
@@ -16,12 +17,8 @@ class UFMAEWebScraper:
     """实时搜索 UF MAE 网站的工具类"""
     
     BASE_URL = "https://mae.ufl.edu"
-    COURSE_SCHEDULE_URLS = {
-        "spring": "https://mae.ufl.edu/undergraduate/course-schedules/spring-2025/",
-        "summer": "https://mae.ufl.edu/undergraduate/course-schedules/summer-2025/",
-        "fall": "https://mae.ufl.edu/undergraduate/course-schedules/fall-2025/"
-    }
-    
+    SCHEDULE_INDEX = BASE_URL + "/undergraduate/course-schedules/"
+
     def __init__(self):
         self.session = requests.Session()
         self.session.headers.update({
@@ -40,10 +37,23 @@ class UFMAEWebScraper:
             课程信息列表
         """
         try:
-            url = self.COURSE_SCHEDULE_URLS.get(semester.lower(), self.COURSE_SCHEDULE_URLS["spring"])
+            season = semester.lower()
+            if season not in ("spring", "summer", "fall"):
+                return []
+            term = f"{season}-{schedule_year(season)}"
+            index = self.session.get(self.SCHEDULE_INDEX, timeout=5)
+            index.raise_for_status()
+            links = BeautifulSoup(index.content, "html.parser").select("a[href]")
+            url = next((urljoin(index.url, a["href"]) for a in links
+                        if urlparse(urljoin(index.url, a["href"])).hostname == "mae.ufl.edu"
+                        and urlparse(a["href"]).path.rstrip("/").lower().endswith("/" + term)), None)
+            if not url:
+                return []
             response = self.session.get(url, timeout=10)
             response.raise_for_status()
             
+            if not urlparse(response.url).path.rstrip('/').lower().endswith('/' + term):
+                return []
             soup = BeautifulSoup(response.content, 'html.parser')
             courses = []
             
@@ -109,13 +119,9 @@ class UFMAEWebScraper:
         
         try:
             # 搜索课程表页面
-            if any(keyword in query.lower() for keyword in ['course', 'class', 'schedule', 'semester', 'spring', 'summer', 'fall']):
-                semester = "spring"  # 默认春季学期
-                if "summer" in query.lower():
-                    semester = "summer"
-                elif "fall" in query.lower():
-                    semester = "fall"
-                
+            season = re.search(r"\b(spring|summer|fall)\b", query.lower())
+            if season and not re.search(r"\b20\d{2}\b", query):
+                semester = season.group()
                 # 提取可能的课程代码
                 course_code = None
                 course_pattern = r'\b([A-Z]{3}\d{4})\b'
