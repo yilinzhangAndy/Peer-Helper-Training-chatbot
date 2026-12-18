@@ -891,6 +891,8 @@ Now the advisor says: {advisor_message}"""
         if reply:
             return reply
         else:
+            if uf_api.use_openai:
+                st.warning(f"GPT-4.1 did not respond. This reply uses a local template. {uf_api.last_error if uf_api.last_error.startswith('OpenAI request failed') else ''}")
             # Fallback到本地生成
             error_msg = uf_api.last_error if uf_api else "Unknown error"
             # 如果是 meta tensor 错误，提供更友好的提示（但不要每次都显示，避免刷屏）
@@ -1298,7 +1300,7 @@ Student persona: {persona.upper()} — {persona_desc}
 Respond in 3-5 concise, practical sentences."""
     messages = [{"role": "user", "content": prompt}]
     last_err = None
-    for model_name in UF_MODEL_FALLBACKS:
+    for model_name in uf_api.models:
         try:
             out = uf_api.generate_chat(
                 messages=messages,
@@ -1786,6 +1788,11 @@ def main():
         if not uf_api:
             st.warning(get_error_message("api_not_initialized"))
             st.info(get_error_message("using_fallback"))
+        elif uf_api.use_openai:
+            if not uf_api.client or uf_api.last_error:
+                st.warning("OpenAI unavailable. Check project access and billing.")
+            else:
+                st.caption("OpenAI · GPT-4.1 configured")
         elif not uf_api.client:
             # Client 未创建，检查原因
             error_msg = uf_api.last_error if uf_api else ""
@@ -2021,7 +2028,7 @@ def main():
         
         # Debug: 添加手动测试 API 按钮（仅在本地显示，云端隐藏）
         # 额外安全：明确检查 is_really_local 是否为 True
-        if is_really_local is True and uf_api and uf_api.client:
+        if is_really_local is True and uf_api and uf_api.client and not uf_api.use_openai:
             with st.sidebar:
                 st.markdown("---")
                 if st.button("🔧 Test UF API (debug)", help="Test API connection and model loading. Step 1: models.list() (no model loading). Step 2: chat.completions (tests actual model)"):

@@ -71,9 +71,18 @@ class UFNavigatorAPI:
         api_key: Optional[str] = None,
         timeout: float = 30.0,
     ):
-        self.base_url = (base_url or _get_secret("UF_LITELLM_BASE_URL") or "https://api.ai.it.ufl.edu").strip()
-        self.api_key = (api_key or _get_secret("UF_LITELLM_API_KEY")).strip()  # ✅ 不允许硬编码默认 key
-
+        direct_key = ""
+        if base_url is None and api_key is None:
+            direct_key = _get_secret("OPENAI_API_KEY").strip()
+        self.use_openai = bool(direct_key)
+        if self.use_openai:
+            self.base_url = "https://api.openai.com/v1"
+            self.api_key = direct_key
+            self.models = ["gpt-4.1"]
+        else:
+            self.models = UF_MODEL_FALLBACKS
+            self.base_url = (base_url or _get_secret("UF_LITELLM_BASE_URL") or "https://api.ai.it.ufl.edu").strip()
+            self.api_key = (api_key or _get_secret("UF_LITELLM_API_KEY")).strip()  # ✅ 不允许硬编码默认 key
         self.last_error: str = ""
         self.client: Optional[OpenAI] = None
 
@@ -147,7 +156,7 @@ class UFNavigatorAPI:
 
         try:
             kwargs = dict(
-                model=model,
+                model=self.models[0] if self.use_openai else model,
                 messages=messages,
                 max_tokens=max_tokens,
                 temperature=temperature,
@@ -156,8 +165,11 @@ class UFNavigatorAPI:
             if presence_penalty and presence_penalty > 0:
                 kwargs["presence_penalty"] = presence_penalty
             resp = self.client.chat.completions.create(**kwargs)
+            self.last_error = ""
             return (resp.choices[0].message.content or "").strip()
         except Exception as e:
+            if self.use_openai:
+                raise RuntimeError(f"OpenAI request failed (HTTP {getattr(e, 'status_code', None) or 'connection error'})") from None
             # 捕获并重新抛出，让上层可以判断是否是可重试的错误
             error_msg = str(e)
             # 如果是 meta tensor 错误，这是一个可重试的服务器端错误
@@ -193,7 +205,7 @@ class UFNavigatorAPI:
         # 1) Build prompt
         try:
             if use_few_shot:
-                examples = get_few_shot_examples(
+                examples = [] if self.use_openai else get_few_shot_examples(
                     persona=persona,
                     advisor_message=advisor_message,
                     intent=intent,
@@ -258,8 +270,10 @@ Response:
 
         # 3) ✅ 不要硬编码单一模型，改为"逐个尝试模型"
         # 如果指定了 preferred_model，优先尝试
+        if self.use_openai:
+            preferred_model = None
         model_list = [preferred_model] if preferred_model else []
-        model_list.extend([m for m in UF_MODEL_FALLBACKS if m != preferred_model])
+        model_list.extend([m for m in self.models if m != preferred_model])
         
         last_err = None
 
