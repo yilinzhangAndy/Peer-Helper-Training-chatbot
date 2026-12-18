@@ -1492,12 +1492,37 @@ def reset_practice():
     state.advisor_box_id += 1
 
 
+# Display copy is separate from the profiles used for generation.
 SCENARIOS = {
-    "alpha": "Explore joining a design team or contacting a professor about research.",
-    "beta": "Practice responding when a student feels out of place and is unsure whom to ask.",
-    "delta": "Weigh hands-on opportunities and ways to ask for guidance about an internship.",
-    "echo": "Help a student prioritize research, internships and other commitments.",
+    "alpha": (
+        "Curious and open",
+        "Works hard and enjoys exploring new opportunities, but sometimes wonders where they fit in.",
+        "Asks questions freely and welcomes reassurance about reaching out to a professor or joining a team.",
+        "Help the student recognize their strengths and find a way to get involved.",
+    ),
+    "beta": (
+        "Quiet and cautious",
+        "Takes time to open up and may wonder whether engineering is the right fit.",
+        "May hold back a question out of concern about what classmates will think.",
+        "Build trust and invite the student to choose someone they feel comfortable asking for help.",
+    ),
+    "delta": (
+        "Independent and practical",
+        "Enjoys hands-on work and generally trusts their own judgment.",
+        "Prefers to solve problems alone and may hesitate to ask for guidance about an internship.",
+        "Explore when a second perspective could help while respecting the student's independence.",
+    ),
+    "echo": (
+        "Confident and proactive",
+        "Sets ambitious goals and is eager to explore research and internships.",
+        "Readily asks for advice and may bring several ideas to the conversation at once.",
+        "Help the student compare opportunities, set priorities and choose a realistic next step.",
+    ),
 }
+
+
+def scenario_label(persona):
+    return f"{persona.upper()} · {SCENARIOS[persona][0]}"
 
 
 def coaching_hint(text, label):
@@ -1922,13 +1947,17 @@ def main():
             st.caption("Changing students or going home clears this conversation and its debrief.")
             personas = list(SCENARIOS)
             selected = st.selectbox("Choose a student persona:", personas,
-                                    format_func=str.upper, key="practice_student",
+                                    format_func=scenario_label, key="practice_student",
                                     index=personas.index(st.session_state.selected_persona))
             if selected != st.session_state.selected_persona:
                 reset_practice()
                 st.session_state.selected_persona = selected
                 st.rerun()
-            st.info(SCENARIOS[selected])
+            _, personality, style, focus = SCENARIOS[selected]
+            with st.container(border=True):
+                st.markdown(f"**Personality**  \n{personality}")
+                st.markdown(f"**Communication Style**  \n{style}")
+                st.markdown(f"**Training Focus**  \n{focus}")
             st.checkbox("Challenge mode", key="practice_challenge",
                         disabled=bool(st.session_state.messages),
                         help="The student may hesitate, disagree or bring up a competing concern. Choose before starting.")
