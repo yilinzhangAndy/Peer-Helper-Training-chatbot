@@ -169,6 +169,8 @@ class UFNavigatorAPI:
             return (resp.choices[0].message.content or "").strip()
         except Exception as e:
             if self.use_openai:
+                code = getattr(e, "code", None)
+                self.failure = code if code in ("insufficient_quota", "rate_limit_exceeded", "invalid_api_key", "model_not_found", "billing_hard_limit_reached", "unsupported_country_region_territory") else str(getattr(e, "status_code", None) or "connection error")
                 raise RuntimeError(f"OpenAI request failed (HTTP {getattr(e, 'status_code', None) or 'connection error'})") from None
             # 捕获并重新抛出，让上层可以判断是否是可重试的错误
             error_msg = str(e)

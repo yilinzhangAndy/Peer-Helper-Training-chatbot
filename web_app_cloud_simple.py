@@ -1790,7 +1790,7 @@ def main():
             st.info(get_error_message("using_fallback"))
         elif uf_api.use_openai:
             if not uf_api.client or uf_api.last_error:
-                st.warning("OpenAI unavailable. Check project access and billing.")
+                st.warning("OpenAI unavailable (" + getattr(uf_api, "failure", "initialization or prompt error") + "). Responses may use local templates.")
             else:
                 st.caption("OpenAI · GPT-4.1 configured")
         elif not uf_api.client:
