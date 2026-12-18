@@ -445,7 +445,8 @@ def hf_classify_locally(text: str) -> Dict[str, Any]:
         return {
             "intent": label,
             "confidence": score,
-            "method": "hf_local"
+            "method": "hf_local",
+            "model_type": getattr(getattr(getattr(classifier, "model", None), "config", None), "model_type", None)
         }
     except Exception as e:
         raise RuntimeError(f"Local classification failed: {e}")
@@ -700,6 +701,14 @@ def _apply_history_weighting(result: Dict[str, Any],
     return result
 
 
+def _classification_source(turn):
+    method = turn.get("method", "").split("+")[0]
+    if method == "hf_local":
+        return "RoBERTa (local)" if turn.get("model_type") == "roberta" else "Local HF model"
+    return {"hf_api": "HF API", "keyword": "Keyword fallback",
+            "default": "Default"}.get(method, "Unknown")
+
+
 def analyze_intent(text: str, intent_classifier, role: str,
                    intent_history: Optional[List[Dict[str, Any]]] = None,
                    history_window: int = 6,
@@ -725,6 +734,7 @@ def analyze_intent(text: str, intent_classifier, role: str,
                 result = {
                     "intent": hf_local_result.get("intent", "Unknown"),
                     "confidence": hf_local_result.get("confidence", 0.0),
+                    "model_type": hf_local_result.get("model_type"),
                     "method": "hf_local"  # Indicate local Hugging Face model was used
                 }
                 return _apply_history_weighting(result, intent_history, history_window,
@@ -1877,115 +1887,17 @@ def main():
             else:
                 st.success(get_error_message("api_initialized"))
         
-        # 检查 Hugging Face 模型状态
-        hf_token = _get_hf_token()
-        hf_model = _get_hf_model()
-        
-        if hf_token and hf_model:
-            # 测试 Hugging Face API 连接（轻量级测试，不加载模型）
-            try:
-                import requests
-                headers = {"Authorization": f"Bearer {hf_token}"}
-                # 使用一个简单的测试请求（不触发模型加载）
-                test_url = f"https://api-inference.huggingface.co/models/{hf_model}"
-                
-                # 只在第一次或需要时测试（避免每次刷新都测试）
-                # 如果状态是 processing，强制重新检测
-                if "hf_model_tested" not in st.session_state or st.session_state.get("hf_model_status") == "processing":
-                    try:
-                        # 快速测试连接（使用很短的超时）
-                        resp = requests.post(
-                            test_url,
-                            headers=headers,
-                            json={"inputs": "test"},
-                            timeout=5
-                        )
-                        
-                        if resp.status_code == 200:
-                            st.session_state.hf_model_status = "connected"
-                            st.session_state.hf_model_tested = True
-                        elif resp.status_code == 503:
-                            st.session_state.hf_model_status = "loading"
-                            st.session_state.hf_model_tested = True
-                        elif resp.status_code == 410:
-                            # 端点废弃，尝试新端点
-                            new_url = f"https://router.huggingface.co/models/{hf_model}"
-                            try:
-                                resp2 = requests.post(new_url, headers=headers, json={"inputs": "test"}, timeout=10)
-                                if resp2.status_code == 200:
-                                    st.session_state.hf_model_status = "connected"
-                                elif resp2.status_code == 503:
-                                    st.session_state.hf_model_status = "loading"
-                                elif resp2.status_code == 404:
-                                    # 404 可能意味着：
-                                    # 1. 模型太大，免费 Inference API 不支持（最常见）
-                                    # 2. 模型卡片已添加，但还在处理中
-                                    # 3. 需要启用 Inference API
-                                    # 检查是否可以本地加载
-                                    try:
-                                        # 检查内存是否足够
-                                        mem_check = _check_memory_available()
-                                        if mem_check.get("available") and mem_check.get("enough"):
-                                            # 有足够内存，可以本地加载
-                                            st.session_state.hf_model_status = "local_available"
-                                        else:
-                                            # 检查 pipeline_tag 判断是否还在处理
-                                            from huggingface_hub import HfApi
-                                            hf_api = HfApi(token=hf_token)
-                                            model_info = hf_api.model_info(hf_model, token=hf_token)
-                                            pipeline_tag = getattr(model_info, 'pipeline_tag', None)
-                                            if pipeline_tag:
-                                                # 有 pipeline_tag，但 API 不可用，可能是模型太大
-                                                st.session_state.hf_model_status = "local_preferred"
-                                            else:
-                                                st.session_state.hf_model_status = "needs_setup"
-                                    except:
-                                        # 检查失败，假设可以尝试本地加载
-                                        st.session_state.hf_model_status = "local_preferred"
-                                else:
-                                    st.session_state.hf_model_status = "fallback"
-                            except requests.exceptions.Timeout:
-                                st.session_state.hf_model_status = "loading"
-                            except:
-                                st.session_state.hf_model_status = "fallback"
-                            st.session_state.hf_model_tested = True
-                        else:
-                            st.session_state.hf_model_status = "fallback"
-                            st.session_state.hf_model_tested = True
-                    except requests.exceptions.Timeout:
-                        # 超时可能是模型正在加载
-                        st.session_state.hf_model_status = "loading"
-                        st.session_state.hf_model_tested = True
-                    except Exception:
-                        # 其他错误，使用 fallback
-                        st.session_state.hf_model_status = "fallback"
-                        st.session_state.hf_model_tested = True
-                
-                # 显示状态
-                hf_status = st.session_state.get("hf_model_status", "unknown")
-                if hf_status == "connected":
-                    st.success(get_error_message("hf_model_initialized"))
-                elif hf_status == "loading":
-                    st.info(get_error_message("hf_model_loading"))
-                elif hf_status == "local_available":
-                    st.success(get_error_message("hf_model_local_available"))
-                elif hf_status == "local_preferred":
-                    st.info(get_error_message("hf_model_local_preferred"))
-                elif hf_status == "processing":
-                    st.info(get_error_message("hf_model_processing"))
-                elif hf_status == "needs_setup":
-                    st.info(get_error_message("hf_model_needs_setup"))
-                elif hf_status == "fallback":
-                    st.info(get_error_message("hf_model_fallback"))
-                # unknown 状态不显示（避免首次加载时显示）
-                    
-            except Exception:
-                # 测试失败，静默使用 fallback（不显示错误，因为 fallback 是正常的）
-                pass
+        # A remote endpoint probe cannot tell which backend classified a turn.
+        turns = (st.session_state.get("student_intents", []) +
+                 st.session_state.get("advisor_intents", []))
+        if not turns:
+            st.caption("Intent classifier · Awaiting first message")
         else:
-            # 未配置，不显示（因为 fallback 分类器始终可用）
-            pass
-        
+            for source in sorted({_classification_source(turn) for turn in turns}):
+                count = sum(_classification_source(turn) == source for turn in turns)
+                display = st.warning if source in ("Keyword fallback", "Default", "Unknown") else st.success
+                display(f"Intent classifier · {source} · {count} of {len(turns)} messages")
+
         # 只在本地环境显示调试功能（云端隐藏，更安全）
         # 使用之前定义的 is_really_local（双重检查）
         # 额外安全：明确检查是否为 True（防止任何意外情况）
@@ -2271,9 +2183,10 @@ def main():
                         method_display = method_map.get(method, method)
                         method_indicator = f' <span style="font-size: 0.75em; opacity: 0.7;">({method_display})</span>'
                     else:
-                        # 云端环境：只显示关键信息（如果使用模型）
-                        if method == "hf_local":
-                            method_indicator = ' <span style="font-size: 0.75em; opacity: 0.7;">(🤖)</span>'
+                        source = _classification_source(intent_info)
+                        if "+history" in method:
+                            source += " + history"
+                        method_indicator = f' <span style="font-size: 0.8em;">{source}</span>'
                 badge_html = f'<div class="intent-badge {i_class}">{i_name} • {i_conf:.1%}{method_indicator}</div>'
 
             if role == "student":
