@@ -895,6 +895,7 @@ Now the advisor says: {advisor_message}"""
             use_few_shot=True,
             intent=advisor_intent,  # 传递intent用于Few-Shot示例选择
             persona_info=persona_info,  # ✅ 传递persona_info
+            challenge=st.session_state.get("practice_challenge", False),
             preferred_model=preferred_model  # ✅ 传递preferred_model
         )
         
@@ -902,7 +903,7 @@ Now the advisor says: {advisor_message}"""
             return reply
         else:
             if uf_api.use_openai:
-                st.warning(f"GPT-4.1 did not respond. This reply uses a local template. {uf_api.last_error if uf_api.last_error.startswith('OpenAI request failed') else ''}")
+                st.warning("Live reply unavailable. A practice template was used.")
             # Fallback到本地生成
             error_msg = uf_api.last_error if uf_api else "Unknown error"
             # 如果是 meta tensor 错误，提供更友好的提示（但不要每次都显示，避免刷屏）
@@ -1511,6 +1512,49 @@ def init_session_state():
     # ✅ 关键：存储 API 和知识库（避免每次 rerun 重新初始化）
     # 注意：不要在这里设置为 None，让初始化逻辑在 main() 中处理
 
+def reset_practice():
+    state = st.session_state
+    if state.allow_logging and state.messages:
+        save_to_google_sheets({
+            "session_id": state.session_id, "persona": state.selected_persona,
+            "message_count": len(state.messages),
+            "summary": f"Conversation with {len(state.messages)} messages"
+        })
+    state.messages = []
+    state.student_intents = []
+    state.advisor_intents = []
+    state.session_id = str(uuid.uuid4())[:8]
+    state.session_summary = state.session_summary_error = None
+    state.session_completed = False
+    state.advisor_box_id += 1
+
+
+SCENARIOS = {
+    "alpha": "Explore joining a design team or contacting a professor about research.",
+    "beta": "Practice responding when a student feels out of place and is unsure whom to ask.",
+    "delta": "Weigh hands-on opportunities and ways to ask for guidance about an internship.",
+    "echo": "Help a student prioritize research, internships and other commitments.",
+}
+
+
+def coaching_hint(text, label):
+    import re
+    cues = {
+        "Goal Setting and Planning": (r"next step|plan|when will|this week|goal|tomorrow", "setting a goal or choosing when to act"),
+        "Understanding and Clarification": (r"what do you mean|tell me more|clarify|do you mean|understand", "checking what the student means"),
+        "Feedback and Support": (r"it makes sense|that sounds|i hear you|understandable|well done|it's okay", "acknowledging the student's experience"),
+        "Exploration and Reflection": (r"what interests you|how did you feel|what matters|reflect|what have you learned|how do you feel", "inviting the student to examine their experience"),
+        "Problem Solving and Critical Thinking": (r"options?|alternatives?|what if|pros and cons|trade-offs?|compare", "weighing options or working through a problem"),
+    }
+    if label not in cues:
+        return "What did you want the student to do or think about next?"
+    pattern, purpose = cues[label]
+    hit = re.search(r"\b(?:" + pattern + r")\b", text, re.I)
+    if hit:
+        return f'“{hit.group()}” can signal {purpose}. Does that fit your intention?'
+    return f"Review your reply. Which words, if any, helped with {purpose}?"
+
+
 def main():
     # ===== 关键修复1：session_state 初始化必须在最开头（任何使用之前） =====
     # Initialize session state FIRST - before any other code that might access it
@@ -1518,22 +1562,14 @@ def main():
     
     # Header
     st.markdown('<h1 class="main-header">🎓 Peer Helper Training Chatbot</h1>', unsafe_allow_html=True)
-    st.markdown('<div class="cloud-badge">☁️ Cloud Version - Free & Global Access</div>', unsafe_allow_html=True)
-    
-    # How it works info - use st.info for better compatibility
-    st.info("""
-    **How It Works**
-    
-    **Choose Your Training Scenario**  
-    Select a student persona (Alpha, Beta, Delta, or Echo) based on the mentoring skills you want to practice
-    
-    **Start Conversation Training**  
-    Engage in realistic dialogue with AI-powered student personas that respond based on authentic psychological profiles
-    
-    **Get Real-time Feedback**  
-    Our system analyzes your responses using AI classification and provides instant feedback on communication patterns
-    """)
-    
+    if not st.session_state.show_training:
+        st.subheader("Practice as a peer advisor")
+        st.write("You play the peer advisor. An AI student brings you a question about engineering school. Practice listening, asking questions and helping the student choose a next step.")
+        st.info("Choose a scenario, start a conversation, then select Complete Training to review your talk moves and reflection prompts.")
+        st.caption("This simulation is for training only. For personal support, contact your academic advisor or campus counseling center. Please leave out identifying details.")
+    else:
+        st.caption("You play the peer advisor. Talk-move labels suggest what each message does. They are prompts for reflection, not grades.")
+
     # Load components
     with st.spinner("Loading AI components..."):
         intent_classifier = SimpleIntentClassifier()
@@ -1793,110 +1829,11 @@ def main():
             
             return msg_template
 
-        # 只显示本地状态（不触发任何远端调用）
-        # 统一错误处理逻辑：优先显示配置错误，然后是运行时错误
-        if not uf_api:
-            st.warning(get_error_message("api_not_initialized"))
-            st.info(get_error_message("using_fallback"))
-        elif uf_api.use_openai:
-            if not uf_api.client or uf_api.last_error:
-                st.warning("OpenAI unavailable (" + getattr(uf_api, "failure", "initialization or prompt error") + "). Responses may use local templates.")
-            else:
-                st.caption("OpenAI · GPT-4.1 configured")
-        elif not uf_api.client:
-            # Client 未创建，检查原因
-            error_msg = uf_api.last_error if uf_api else ""
-            
-            # 优先检查是否是配置问题（API key 或 base URL 未提供）
-            if "not provided" in error_msg.lower() or "api key not provided" in error_msg.lower() or "base url not provided" in error_msg.lower():
-                st.warning(get_error_message("api_not_configured"))
-                with st.expander("📖 如何配置 API（点击展开）", expanded=False):
-                    st.markdown("""
-                    **配置方法（根据部署环境选择）：**
-                    
-                    ### 🌐 云端部署（Streamlit Cloud）
-                    
-                    **⚠️ 重要：云端不能通过创建文件配置！**
-                    
-                    1. **访问 Streamlit Cloud Dashboard**
-                       - 打开 https://share.streamlit.io/
-                       - 登录你的 GitHub 账号
-                    
-                    2. **找到你的应用并进入 Settings**
-                       - 点击应用名称（不是 "Open app"）
-                       - 查找 "Settings" 或 "Secrets" 标签/菜单
-                       - 点击 "Edit secrets" 或 "Manage secrets"
-                    
-                    3. **在 Secrets 编辑器中添加：**
-                       ```toml
-                       UF_LITELLM_BASE_URL = "https://api.ai.it.ufl.edu"
-                       UF_LITELLM_API_KEY = "sk-FEhqmwbGafXtX9sv07rZLw"
-                       ```
-                    
-                    4. **保存并等待自动重新部署**（1-3分钟）
-                    
-                    **详细步骤：** 查看 `QUICK_SECRETS_FIX.md` 或 `STREAMLIT_CLOUD_SECRETS_STEP_BY_STEP.md`
-                    
-                    ---
-                    
-                    ### 💻 本地开发
-                    
-                    1. **创建文件 `.streamlit/secrets.toml`**
-                       ```toml
-                       UF_LITELLM_BASE_URL = "https://api.ai.it.ufl.edu"
-                       UF_LITELLM_API_KEY = "your-api-key-here"
-                       ```
-                    
-                    2. **重启应用**
-                    
-                    ---
-                    
-                    **注意：** 即使未配置 API，应用仍可正常工作（使用本地 fallback 响应）
-                    """)
-            # 检查是否是 meta tensor 错误（服务器端问题）
-            elif "meta tensor" in error_msg.lower() or "cannot copy out of meta tensor" in error_msg.lower():
-                st.warning(get_error_message("api_server_error"))
-                error_info = (
-                    f"{get_error_message('problem_description')}\n\n"
-                    f"{get_error_message('possible_causes')}\n"
-                    f"{get_error_message('server_init')}\n"
-                    f"{get_error_message('server_config')}\n"
-                    f"{get_error_message('server_resources')}\n\n"
-                    f"{get_error_message('solutions')}\n"
-                    f"{get_error_message('wait_retry')}\n"
-                    f"{get_error_message('auto_fallback')}\n"
-                    f"{get_error_message('contact_it')}\n\n"
-                    f"{get_error_message('technical_error')} {error_msg[:200]}"
-                )
-                st.info(error_info)
-            # 其他错误
-            else:
-                st.warning(get_error_message("api_init_failed"))
-                if error_msg:
-                    st.caption(f"{get_error_message('error_details')}: {error_msg[:200]}")
-            
-            st.info(get_error_message("using_fallback"))
-        else:
-            # Client 已创建，检查是否有运行时错误
-            if uf_api.last_error and ("meta tensor" in uf_api.last_error.lower() or "cannot copy out of meta tensor" in uf_api.last_error.lower()):
-                # 只在第一次显示，避免重复
-                if "uf_api_runtime_error_shown" not in st.session_state:
-                    st.session_state.uf_api_runtime_error_shown = True
-                    st.info(get_error_message("server_loading_issue"))
-                st.success(get_error_message("api_initialized_fallback"))
-            else:
-                st.success(get_error_message("api_initialized"))
-        
-        # A remote endpoint probe cannot tell which backend classified a turn.
-        turns = (st.session_state.get("student_intents", []) +
-                 st.session_state.get("advisor_intents", []))
-        if not turns:
-            st.caption("Intent classifier · Awaiting first message")
-        else:
-            for source in sorted({_classification_source(turn) for turn in turns}):
-                count = sum(_classification_source(turn) == source for turn in turns)
-                display = st.warning if source in ("Keyword fallback", "Default", "Unknown") else st.success
-                display(f"Intent classifier · {source} · {count} of {len(turns)} messages")
+        if not uf_api or not uf_api.client or uf_api.last_error:
+            st.warning("Live replies may be unavailable. Some responses may use practice templates.")
+        turns = st.session_state.student_intents + st.session_state.advisor_intents
+        if any(_classification_source(t) in ("Keyword fallback", "Default") for t in turns):
+            st.caption("Some talk-move labels are estimates based on limited information.")
 
         # 只在本地环境显示调试功能（云端隐藏，更安全）
         # 使用之前定义的 is_really_local（双重检查）
@@ -2013,76 +1950,31 @@ def main():
         with col2:
             if st.button("🚀 Start Training", type="primary", use_container_width=True):
                 st.session_state.show_training = True
-                # 不需要rerun，Streamlit会自动刷新
+                st.rerun()
     else:
         # Show training interface
         with st.sidebar:
             st.header("👥 Choose Your Training Scenario")
             
-            # Display persona options
-            personas = ["alpha", "beta", "delta", "echo"]
-            persona_descriptions = {
-                "alpha": "Moderately below average self-efficacy and sense of belonging. Positive about seeking help.",
-                "beta": "Very low sense of belonging and self-efficacy. Hesitant to seek help.",
-                "delta": "Moderately above average self-confidence and belonging. Hesitant to seek help.",
-                "echo": "Very high self-confidence and belonging. Positive about seeking help."
-            }
-            
-            selected_persona = st.selectbox(
-                "Choose a student persona:",
-                personas,
-                format_func=lambda x: f"{x.upper()} - {persona_descriptions[x][:50]}...",
-                index=personas.index(st.session_state.selected_persona) if st.session_state.selected_persona in personas else 0
-            )
-            
-            # ===== 关键修复2：立即同步到 session_state =====
-            st.session_state.selected_persona = selected_persona
-            
-            # Display selected persona details
-            if selected_persona:
-                persona_info = STUDENT_PERSONAS[selected_persona]
-                st.markdown(f"""
-                <div class="persona-card">
-                    <h4>{selected_persona.upper()}</h4>
-                    <p><strong>Description:</strong> {persona_info['description']}</p>
-                    <p><strong>Traits:</strong> {', '.join(persona_info['traits'])}</p>
-                    <p><strong>Help Seeking:</strong> {persona_info['help_seeking_behavior']}</p>
-                </div>
-                """, unsafe_allow_html=True)
-            
-            # Session controls
-            st.header("🎮 Session Controls")
-            if st.button("🔄 Start New Conversation"):
-                # Log current session if logging is enabled
-                if st.session_state.allow_logging and st.session_state.messages:
-                    session_data = {
-                        "session_id": st.session_state.session_id,
-                        "persona": st.session_state.selected_persona,
-                        "message_count": len(st.session_state.messages),
-                        "summary": f"Conversation with {len(st.session_state.messages)} messages"
-                    }
-                    save_to_google_sheets(session_data)
-                
-                # Reset session
-                st.session_state.messages = []
-                st.session_state.student_intents = []
-                st.session_state.advisor_intents = []
-                st.session_state.session_id = str(uuid.uuid4())[:8]
-                st.session_state.session_summary = None
-                st.session_state.session_summary_error = None
-                st.session_state.session_completed = False
-                
-                # ✅ 关键：新对话输入框从 0 开始
-                st.session_state.advisor_box_id = 0
-                
-                # ✅ 可选：清掉旧的 widget state（更干净）
-                for k in list(st.session_state.keys()):
-                    if k.startswith("advisor_input_"):
-                        del st.session_state[k]
-                
+            st.caption("Changing students or going home clears this conversation and its debrief.")
+            personas = list(SCENARIOS)
+            selected = st.selectbox("Choose a student persona:", personas,
+                                    format_func=str.upper, key="practice_student",
+                                    index=personas.index(st.session_state.selected_persona))
+            if selected != st.session_state.selected_persona:
+                reset_practice()
+                st.session_state.selected_persona = selected
                 st.rerun()
-            
-            if st.session_state.messages and st.button("✅ Complete Training", help="Generate AI reflection summary for this session"):
+            st.info(SCENARIOS[selected])
+            st.checkbox("Challenge mode", key="practice_challenge",
+                        disabled=bool(st.session_state.messages),
+                        help="The student may hesitate, disagree or bring up a competing concern. Choose before starting.")
+            st.header("Session controls")
+            if st.button("🔄 Start New Conversation"):
+                reset_practice()
+                st.rerun()
+
+            if st.session_state.messages and not st.session_state.session_completed and st.button("✅ Complete Training", help="End the conversation and generate your reflection"):
                 with st.spinner("Generating AI reflection summary..."):
                     # Build transcript
                     transcript_parts = []
@@ -2142,8 +2034,9 @@ def main():
                 st.rerun()
             
             if st.button("🏠 Back to Home"):
+                reset_practice()
                 st.session_state.show_training = False
-                # 不需要rerun，Streamlit会自动刷新
+                st.rerun()
     
     # --- 聊天界面修正版（方案2）---
     if st.session_state.show_training:
@@ -2167,27 +2060,7 @@ def main():
             if intent_info:
                 i_class = get_intent_badge_class(intent_info["intent"])
                 i_name = escape(str(intent_info.get("display_intent", intent_info["intent"])))  # 转义intent名称
-                i_conf = intent_info["confidence"]
-                # 显示使用的分类器方法（本地环境显示详细，云端显示简化）
-                method = intent_info.get("method", "")
-                method_indicator = ""
-                if method:
-                    if is_really_local:
-                        # 本地环境：显示详细
-                        method_map = {
-                            "hf_local": "🤖 HF模型",
-                            "hf_api": "🌐 HF API",
-                            "keyword": "🔑 关键词",
-                            "default": "⚙️ 默认"
-                        }
-                        method_display = method_map.get(method, method)
-                        method_indicator = f' <span style="font-size: 0.75em; opacity: 0.7;">({method_display})</span>'
-                    else:
-                        source = _classification_source(intent_info)
-                        if "+history" in method:
-                            source += " + history"
-                        method_indicator = f' <span style="font-size: 0.8em;">{source}</span>'
-                badge_html = f'<div class="intent-badge {i_class}">{i_name} • {i_conf:.1%}{method_indicator}</div>'
+                badge_html = f'<div class="intent-badge {i_class}">{i_name}</div>'
 
             if role == "student":
                 # 从 session_state 读取 persona（修复作用域问题）
@@ -2216,6 +2089,10 @@ def main():
             else:
                 info = st.session_state.advisor_intents[a_idx] if a_idx < len(st.session_state.advisor_intents) else None
                 render_chat_bubble("advisor", msg["content"], info)
+                if info:
+                    with st.expander("Reflect on this talk move", expanded=False):
+                        st.write(coaching_hint(msg["content"], info["intent"]))
+                        st.caption("This cue is a reading aid. The label applies to the whole reply.")
                 a_idx += 1
 
         # 3. 初始化首条消息（如果是空的）
@@ -2252,7 +2129,9 @@ def main():
 
         # 4. Advisor input - 动态key强制重建输入框（最稳，100%清空）
         # ✅ 只保留这一段，确保没有其他输入框实现
-        if st.session_state.messages:
+        if st.session_state.session_completed:
+            st.success("Training complete. Review your debrief below or select Start New Conversation.")
+        elif st.session_state.messages:
             import re
 
             # 每次用一个全新的 key，保证输入框一定是"新建的空框"

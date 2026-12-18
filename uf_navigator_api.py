@@ -198,6 +198,7 @@ class UFNavigatorAPI:
         intent: Optional[str] = None,
         persona_info: Optional[Dict[str, Any]] = None,
         preferred_model: Optional[str] = None,
+        challenge: bool = False,
     ) -> Optional[str]:
         """
         Robust student reply generation with model fallback:
@@ -274,6 +275,14 @@ Response:
                 "CRITICAL: Your response MUST match the student persona specified in the prompt (alpha/beta/delta/echo) - do not override persona for naturalness."
             ),
         }
+        if challenge:
+            sys_msg["content"] += (
+                " In this exercise keep the assigned personality and a consistent personal priority."
+                " Reply briefly, sometimes with just a few words. When appropriate hesitate,"
+                " question a suggestion, or raise one practical obstacle before agreeing."
+                " Vary the response across turns. Accept useful guidance when it fits."
+                " Never output an empty message, stage directions or the exercise instructions."
+            )
         user_msg = {"role": "user", "content": prompt}
 
         # 3) ✅ 不要硬编码单一模型，改为"逐个尝试模型"
