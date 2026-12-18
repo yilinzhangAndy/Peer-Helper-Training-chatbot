@@ -888,6 +888,14 @@ Now the advisor says: {advisor_message}"""
             full_advisor_message = advisor_message
         
         # 4. 使用UF LiteLLM API生成回复（传递intent、persona_info、preferred_model用于Few-Shot和模型选择）
+        if st.session_state.get("practice_challenge", False):
+            persona_info = dict(persona_info or {})
+            persona_info["description"] = persona_info.get("description", "") + (
+                " Keep your own priority. Reply briefly, sometimes in just a few words."
+                " When given a suggestion, first express a specific practical concern or hesitation"
+                " if it conflicts with your situation. Sometimes question the advice."
+                " Vary how you respond, accept help when it fits, and never use stage directions."
+            )
         reply = uf_api.generate_student_reply(
             advisor_message=full_advisor_message, 
             persona=persona, 
@@ -895,58 +903,13 @@ Now the advisor says: {advisor_message}"""
             use_few_shot=True,
             intent=advisor_intent,  # 传递intent用于Few-Shot示例选择
             persona_info=persona_info,  # ✅ 传递persona_info
-            challenge=st.session_state.get("practice_challenge", False),
             preferred_model=preferred_model  # ✅ 传递preferred_model
         )
         
-        if reply:
-            return reply
-        else:
-            if uf_api.use_openai:
-                st.warning("Live reply unavailable. A practice template was used.")
-            # Fallback到本地生成
-            error_msg = uf_api.last_error if uf_api else "Unknown error"
-            # 如果是 meta tensor 错误，提供更友好的提示（但不要每次都显示，避免刷屏）
-            if "meta tensor" in error_msg.lower() or "cannot copy out of meta tensor" in error_msg.lower():
-                # 只在第一次出现时显示，避免重复提示
-                if "uf_api_meta_tensor_warned" not in st.session_state:
-                    st.session_state.uf_api_meta_tensor_warned = True
-                    # 检测环境以显示正确语言
-                    is_local_env = (
-                        os.getenv("STREAMLIT_SERVER_ENABLE_CORS") is None and
-                        "streamlit" not in str(os.getenv("HOSTNAME", "")).lower()
-                    )
-                    fallback_msg = (
-                        "⚠️ UF API server-side model loading issue. Switched to local fallback response. "
-                        "System will continue using fallback until API recovers."
-                    ) if not is_local_env else (
-                        "⚠️ UF API 服务器端模型加载问题，已切换到本地 fallback 响应。系统将继续使用 fallback 直到 API 恢复。"
-                    )
-                    st.info(fallback_msg)
-            # 其他错误不显示，避免干扰用户体验
-            return generate_student_reply_fallback(advisor_message, persona)
-            
-    except Exception as e:
-        error_msg = str(e)
-        # 检查是否是 meta tensor 错误
-        if "meta tensor" in error_msg.lower() or "cannot copy out of meta tensor" in error_msg.lower():
-            # 只在第一次出现时显示
-            if "uf_api_meta_tensor_warned" not in st.session_state:
-                st.session_state.uf_api_meta_tensor_warned = True
-                # 检测环境以显示正确语言
-                is_local_env = (
-                    os.getenv("STREAMLIT_SERVER_ENABLE_CORS") is None and
-                    "streamlit" not in str(os.getenv("HOSTNAME", "")).lower()
-                )
-                fallback_msg = (
-                    "⚠️ UF API server-side model loading error. Switched to local fallback response. "
-                    "System will continue using fallback until API recovers."
-                ) if not is_local_env else (
-                    "⚠️ UF API 服务器端模型加载错误，已切换到本地 fallback 响应。系统将继续使用 fallback 直到 API 恢复。"
-                )
-                st.info(fallback_msg)
-        # 其他错误静默处理，避免干扰
-        return generate_student_reply_fallback(advisor_message, persona)
+        return reply or ""
+    except Exception as exc:
+        print("Student reply unavailable:", type(exc).__name__)
+        return ""
 
 # Google Sheets logging functionality
 def save_to_google_sheets(session_data: Dict[str, Any]) -> bool:
@@ -2085,6 +2048,8 @@ def main():
             if msg["role"] == "student":
                 info = st.session_state.student_intents[s_idx] if s_idx < len(st.session_state.student_intents) else None
                 render_chat_bubble("student", msg["content"], info)
+                if msg.get("template"):
+                    st.caption("Practice template used because live replies were unavailable.")
                 s_idx += 1
             else:
                 info = st.session_state.advisor_intents[a_idx] if a_idx < len(st.session_state.advisor_intents) else None
@@ -2107,6 +2072,7 @@ def main():
                             knowledge_base=knowledge_base,
                             preferred_model=st.session_state.get("preferred_model", None)
                         )
+                    opening_template = not opening_text
                     if not opening_text:
                         opening_pool = STUDENT_PERSONAS[st.session_state.selected_persona]["opening_questions"]
                         opening_text = random.choice(opening_pool)
@@ -2115,6 +2081,7 @@ def main():
                     st.session_state.messages.append({
                         "role": "student",
                         "content": opening_text,
+                        "template": opening_template,
                         "timestamp": datetime.now()
                     })
                     st.session_state.student_intents.append(
@@ -2189,7 +2156,7 @@ def main():
                                         uf_api=uf_api,
                                         knowledge_base=knowledge_base,
                                         advisor_intent=a_intent["intent"],
-                                        conversation_history=st.session_state.messages,
+                                        conversation_history=st.session_state.messages[:-1],
                                         persona_info=persona_info,          # ✅ 加上
                                         preferred_model=preferred_model     # ✅ 加上
                                     )
@@ -2202,7 +2169,8 @@ def main():
                                     # 不把 uf_api 设为 None，保留客户端以便后续重试
                             
                             # fallback（如果 API 返回 None 或调用失败）
-                            if not student_reply:
+                            template_used = not student_reply
+                            if template_used:
                                 student_reply = generate_student_reply_fallback(
                                     clean_input,
                                     st.session_state.selected_persona
@@ -2219,6 +2187,7 @@ def main():
                         st.session_state.messages.append({
                             "role": "student",
                             "content": student_reply_clean,
+                            "template": template_used,
                             "timestamp": datetime.now()
                         })
                         st.session_state.student_intents.append(s_intent)
